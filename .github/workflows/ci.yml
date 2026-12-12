@@ -26,8 +26,16 @@ jobs:
       - name: Restore NuGet Packages
         run: dotnet restore gui/PredatorSense.csproj
 
-      - name: Build GUI (Release)
-        run: dotnet build gui/PredatorSense.csproj -c Release --no-incremental
+      - name: Publish and verify self-contained GUI
+        run: |
+          dotnet publish gui/PredatorSense.csproj -c Release -f net9.0 -r linux-x64 --self-contained true -p:PublishSingleFile=false -o "$RUNNER_TEMP/predatorsense-gui"
+          source packaging/gui-bundle.sh
+          gui_bundle_valid "$RUNNER_TEMP/predatorsense-gui"
+      - name: Installer regression tests
+        run: |
+          bash -n install.sh
+          bash -n packaging/gui-bundle.sh
+          python3 -m unittest discover -s tests -v
 
   verify-daemon:
     name: Verify Python Daemon Syntax

@@ -142,7 +142,7 @@ The installer takes care of everything automatically:
 1. Verifies build dependencies (`dotnet-sdk-9.0`, `python3`, `gcc`, `make`, `linux-headers`).
 2. Compiles and installs the `linuwu_sense` kernel driver (replacing `acer_wmi`).
 3. Sets up and activates the `predatorsense-daemon` background systemd service.
-4. Builds the .NET 9 Avalonia GUI and installs system binaries.
+4. Publishes or verifies a self-contained .NET 9 Linux x64 GUI, checks that the runtime starts without a display, and installs system binaries. No system .NET runtime is needed to launch a verified bundle. Source builds require a .NET SDK 9 or newer.
 5. Configures desktop launcher shortcuts and maps the physical **Predator key** (`XF86Launch7`).
 
 ---

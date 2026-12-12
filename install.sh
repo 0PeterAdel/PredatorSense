@@ -279,35 +279,32 @@ fi
 # 3. GUI Build & Installation
 # ==============================================================================
 log_info "Setting up PredatorSense graphical interface..."
+source "${ROOT_DIR}/packaging/gui-bundle.sh"
 STAGE_GUI="${ROOT_DIR}/build/gui"
-mkdir -p "${STAGE_GUI}"
-
-# Check for pre-compiled GUI binary (Release package)
 PREBUILT_BIN=""
-if [[ -x "${ROOT_DIR}/build/gui/PredatorSense" ]]; then
-    PREBUILT_BIN="${ROOT_DIR}/build/gui/PredatorSense"
-elif [[ -x "${ROOT_DIR}/bin/PredatorSense" ]]; then
-    PREBUILT_BIN="${ROOT_DIR}/bin/PredatorSense"
-fi
-
-if [[ -n "$PREBUILT_BIN" ]]; then
-    log_success "Found pre-compiled standalone PredatorSense binary (${PREBUILT_BIN})."
-    if [[ "$PREBUILT_BIN" != "${STAGE_GUI}/PredatorSense" ]]; then
-        cp -r "$(dirname "$PREBUILT_BIN")"/* "${STAGE_GUI}/" 2>/dev/null || cp "$PREBUILT_BIN" "${STAGE_GUI}/"
+for candidate in "$STAGE_GUI" "${ROOT_DIR}/bin"; do
+    if gui_bundle_valid "$candidate"; then
+        PREBUILT_BIN="$candidate/PredatorSense"
+        STAGE_GUI="$candidate"
+        log_success "Verified self-contained PredatorSense GUI ($candidate)."
+        break
+    elif [[ -x "$candidate/PredatorSense" ]]; then
+        log_warn "Ignoring incomplete or incompatible prebuilt GUI ($candidate)."
     fi
-else
+done
+
+if [[ -z "$PREBUILT_BIN" ]]; then
     # Build from source using .NET 9 SDK
-    log_info "Pre-compiled binary not found. Compiling GUI from source..."
+    log_info "No verified self-contained bundle found. Compiling GUI from source..."
     DOTNET_CMD=""
-    if command -v dotnet >/dev/null 2>&1; then
-        DOTNET_CMD="dotnet"
-    elif [[ -x "/home/${TARGET_USER}/.dotnet/dotnet" ]]; then
-        DOTNET_CMD="/home/${TARGET_USER}/.dotnet/dotnet"
-    elif [[ -x "/usr/share/dotnet/dotnet" ]]; then
-        DOTNET_CMD="/usr/share/dotnet/dotnet"
-    fi
+    for candidate in "$(command -v dotnet || true)" "/home/${TARGET_USER}/.dotnet/dotnet" /usr/share/dotnet/dotnet; do
+        if [[ -n "$candidate" ]] && gui_sdk_available "$candidate"; then
+            DOTNET_CMD="$candidate"
+            break
+        fi
+    done
 
-    if [[ -z "$DOTNET_CMD" ]]; then
+    if [[ -z "$DOTNET_CMD" && "$BUILD_ONLY" == "0" ]]; then
         log_info "Installing .NET SDK automatically..."
         if command -v pacman >/dev/null 2>&1; then
             pacman -S --noconfirm --needed dotnet-sdk-9.0 || pacman -S --noconfirm --needed dotnet-sdk || true
@@ -316,37 +313,34 @@ else
         elif command -v dnf >/dev/null 2>&1; then
             dnf install -y dotnet-sdk-9.0 || true
         fi
-        command -v dotnet >/dev/null 2>&1 && DOTNET_CMD="dotnet"
+        if command -v dotnet >/dev/null 2>&1 && gui_sdk_available dotnet; then DOTNET_CMD="dotnet"; fi
     fi
 
-    if [[ -z "$DOTNET_CMD" ]]; then
-        log_info "Bootstrapping .NET 9 SDK via official Microsoft installer..."
-        curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 9.0 --install-dir /usr/share/dotnet
-        export DOTNET_ROOT=/usr/share/dotnet
-        export PATH=$PATH:/usr/share/dotnet
-        DOTNET_CMD="/usr/share/dotnet/dotnet"
-    fi
-
-    [[ -x "$DOTNET_CMD" || -n "$(command -v "$DOTNET_CMD" 2>/dev/null)" ]] || die ".NET 9 SDK is required to compile the GUI from source."
-
+    [[ -n "$DOTNET_CMD" ]] && gui_sdk_available "$DOTNET_CMD" || die ".NET SDK 9 or newer is required; a runtime alone is not sufficient."
+    STAGE_GUI="$(mktemp -d)"
+    trap 'rm -rf -- "$STAGE_GUI"' EXIT
     "$DOTNET_CMD" publish "${ROOT_DIR}/gui/PredatorSense.csproj" \
         -c Release \
         -f net9.0 \
         -r linux-x64 \
         --self-contained true \
         -o "${STAGE_GUI}" \
-        -p:PublishSingleFile=true \
-        -p:IncludeNativeLibrariesForSelfExtract=true \
-        -p:IncludeAllContentForSelfExtract=true || die "Failed to build PredatorSense GUI."
-
-    log_success "PredatorSense GUI compiled cleanly."
+        -p:PublishSingleFile=false || die "Failed to build PredatorSense GUI."
+    gui_bundle_valid "$STAGE_GUI" || die "Published GUI failed its runtime check."
+    if [[ "$BUILD_ONLY" == "1" ]]; then
+        mkdir -p "${ROOT_DIR}/build/gui"
+        cp -a "$STAGE_GUI/." "${ROOT_DIR}/build/gui/"
+        gui_bundle_valid "${ROOT_DIR}/build/gui" || die "Build output failed its runtime check."
+    fi
+    log_success "PredatorSense GUI compiled and passed its runtime check."
 fi
 
 if [[ "$BUILD_ONLY" == "0" ]]; then
     TARGET_GUI_DIR="${INSTALL_PREFIX}/gui"
     mkdir -p "${TARGET_GUI_DIR}"
-    cp -r "${STAGE_GUI}"/* "${TARGET_GUI_DIR}/"
+    cp -r "${STAGE_GUI}/." "${TARGET_GUI_DIR}/"
     chmod +x "${TARGET_GUI_DIR}/PredatorSense"
+    gui_bundle_valid "$TARGET_GUI_DIR" || die "Installed GUI failed its runtime check."
 
     # Global launcher wrapper
     cat > "${BIN_DIR}/predatorsense" << EOF

@@ -105,6 +105,8 @@ class DynamicEffectRunner:
         self._thread = None
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
+        self._frame_lock = threading.Lock()
+        self._last_zones = None
         self._cached_cpu_temp_path = None
 
     def start(self, effect: str, speed: int = 5, brightness: int = 100, direction: int = 1, color: str = "00F0FF") -> bool:
@@ -113,6 +115,7 @@ class DynamicEffectRunner:
             self.effect = effect
             self.speed = max(0, min(9, speed))
             self.brightness = max(0, min(100, brightness))
+            self._last_zones = None
             self.direction = 1 if direction == 1 else 2
             self.color = color if color and len(color) == 6 else "00F0FF"
             self.running = True
@@ -207,6 +210,22 @@ class DynamicEffectRunner:
         g = int(ga + (gb - ga) * factor)
         b = int(ba + (bb - ba) * factor)
         return f"{r:02X}{g:02X}{b:02X}"
+
+    def adjust_brightness(self, delta: int):
+        # Serialize with frame writes and preserve the current animation.
+        with self._lock, self._frame_lock:
+            if not self.running:
+                return None
+            target = max(0, min(100, self.brightness + delta))
+            if target == self.brightness:
+                return target
+            if self._last_zones is not None:
+                if not self.manager._raw_set_per_zone_mode(
+                    *self._last_zones, target
+                ):
+                    raise RuntimeError("Keyboard brightness write failed")
+            self.brightness = target
+            return target
 
     def _sync_wmi_brightness(self):
         # Firmware hotkeys can change brightness outside the daemon.
@@ -321,11 +340,14 @@ class DynamicEffectRunner:
 
                 # Apply the requested brightness on the first successful
                 # frame, then preserve any external hardware changes.
-                if frame_written:
-                    self._sync_wmi_brightness()
-                frame_written = self.manager._raw_set_per_zone_mode(
-                    z1, z2, z3, z4, self.brightness
-                ) or frame_written
+                with self._frame_lock:
+                    if frame_written:
+                        self._sync_wmi_brightness()
+                    if self.manager._raw_set_per_zone_mode(
+                        z1, z2, z3, z4, self.brightness
+                    ):
+                        self._last_zones = (z1, z2, z3, z4)
+                        frame_written = True
 
                 if self._stop_event.wait(timeout=throttle_ms / 1000.0):
                     break
@@ -1252,6 +1274,38 @@ class PredatorSenseManager:
         return {"running": False, "effect": "", "speed": 5, "brightness": 100, "direction": 1, "color": "00F0FF"}
 
 
+    def adjust_keyboard_brightness(self, delta: int):
+        if type(delta) is not int or delta not in (-25, 25):
+            raise ValueError("Expected brightness delta of -25 or 25")
+        if self.enek5130_hid_device or not {
+            "four_zone_mode", "per_zone_mode"
+        }.issubset(self.available_features):
+            raise RuntimeError("WMI keyboard brightness is not supported")
+        target = self.dynamic_effect_runner.adjust_brightness(delta)
+        if target is not None:
+            return target
+        fields = self.get_four_zone_mode().split(",")
+        if len(fields) != 7:
+            raise RuntimeError("Invalid keyboard mode readback")
+        mode, speed, brightness, direction, red, green, blue = map(int, fields)
+        if not 0 <= brightness <= 100:
+            raise RuntimeError("Invalid keyboard brightness readback")
+        target = max(0, min(100, brightness + delta))
+        if target == brightness:
+            return target
+        if mode == 0:
+            zones = self.get_per_zone_mode().split(",")
+            if len(zones) != 5 or int(zones[4]) != brightness:
+                raise RuntimeError("Invalid or inconsistent zone readback")
+            success = self.set_per_zone_mode(*zones[:4], target)
+        else:
+            success = self.set_four_zone_mode(
+                mode, speed, target, direction or 1, red, green, blue
+            )
+        if not success:
+            raise RuntimeError("Keyboard brightness write failed")
+        return target
+
     def get_back_logo_color(self) -> str:
         """Get rear logo/lightbar RGB configuration: RRGGBB,brightness,enable."""
         if "back_logo" not in self.available_features:
@@ -1375,6 +1429,7 @@ class DaemonServer:
         self.socket = None
         self.running = False
         self.clients = []
+        self._keyboard_command_lock = threading.RLock()
 
     def start(self):
         """Start the Unix socket server"""
@@ -1506,6 +1561,15 @@ class DaemonServer:
                 pass
 
     def process_command(self, command: str, params: Dict) -> Dict:
+        if command in {
+            "set_per_zone_mode", "set_four_zone_mode", "set_dynamic_effect",
+            "stop_dynamic_effect", "adjust_keyboard_brightness"
+        }:
+            with self._keyboard_command_lock:
+                return self._process_command(command, params)
+        return self._process_command(command, params)
+
+    def _process_command(self, command: str, params: Dict) -> Dict:
         """Process a command from the client"""
         log.info(f"Processing command: {command} with params: {params}")
 
@@ -1741,6 +1805,12 @@ class DaemonServer:
                     } if success else None,
                     "error": "Failed to set back logo/lightbar color" if not success else None
                 }
+
+            elif command == "adjust_keyboard_brightness":
+                brightness = self.manager.adjust_keyboard_brightness(
+                    params.get("delta")
+                )
+                return {"success": True, "data": {"brightness": brightness}}
 
             elif command == "set_dynamic_effect":
                 if "per_zone_mode" not in self.manager.available_features:

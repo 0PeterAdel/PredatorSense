@@ -21,6 +21,7 @@ KERNEL_RELEASE="$(uname -r)"
 TARGET_USER="${SUDO_USER:-${USER}}"
 BUILD_ONLY=0
 SKIP_DRIVER=0
+HOTKEYS_ONLY=0
 
 log_info() {
     printf "${CYAN}[i] %s${NC}\n" "$*"
@@ -64,6 +65,7 @@ Usage: sudo ./install.sh [options]
 Options:
     --build-only    Compile driver, daemon and GUI without installing to system
     --no-driver     Skip compiling and installing the linuwu_sense kernel module
+    --keyboard-hotkeys-only  Update daemon and model-specific keyboard hotkeys only
     -h, --help      Display this help message and exit
 EOF
 }
@@ -73,6 +75,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --build-only)
             BUILD_ONLY=1
+            shift
+            ;;
+        --keyboard-hotkeys-only)
+            HOTKEYS_ONLY=1
             shift
             ;;
         --no-driver)
@@ -96,6 +102,18 @@ print_banner
 # Require root unless build-only
 if [[ "$BUILD_ONLY" == "0" && $EUID -ne 0 ]]; then
     die "This installer must be run with root privileges (sudo ./install.sh)"
+fi
+
+source "${ROOT_DIR}/packaging/keyboard-hotkeys.sh"
+if [[ "$HOTKEYS_ONLY" == 1 ]]; then
+    [[ "$BUILD_ONLY" == 0 ]] || die "Cannot combine hotkeys-only and build-only"
+    keyboard_hotkeys_supported || die "Keyboard hotkeys are not validated for this model"
+    [[ -f "$INSTALL_PREFIX/daemon/predatorsense_daemon.py" ]] || die "Install PredatorSense first"
+    install -m 0644 "$ROOT_DIR/daemon/predatorsense_daemon.py" "$INSTALL_PREFIX/daemon/predatorsense_daemon.py"
+    install_keyboard_hotkeys
+    systemctl restart predatorsense-daemon.service
+    log_success "Keyboard hotkey update complete; reboot to activate mappings."
+    exit 0
 fi
 
 # ==============================================================================
@@ -273,6 +291,7 @@ EOF
     systemctl enable predatorsense-daemon.service >/dev/null 2>&1 || true
     systemctl restart predatorsense-daemon.service || log_warn "Daemon service started with warnings (check journalctl -u predatorsense-daemon)"
     log_success "PredatorSense daemon installed and active."
+    install_keyboard_hotkeys
 fi
 
 # ==============================================================================

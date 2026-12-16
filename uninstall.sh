@@ -30,6 +30,19 @@ rm -f /etc/systemd/system/predatorsense-daemon.service
 rm -f /etc/systemd/system/linuwu_sense.service
 rm -f /etc/tmpfiles.d/predatorsense.conf
 rm -f /etc/udev/rules.d/99-predatorsense.rules
+if [[ -f /etc/udev/hwdb.d/90-predatorsense-keyboard.hwdb ]]; then
+    rm -f /etc/udev/hwdb.d/90-predatorsense-keyboard.hwdb
+    if command -v systemd-hwdb >/dev/null; then
+        systemd-hwdb update || true
+    else
+        udevadm hwdb --update || true
+    fi
+fi
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root && -f "$ROOT_DIR/packaging/configure-keyboard-hotkeys.py" ]]; then
+    runuser -u "$SUDO_USER" -- python3 "$ROOT_DIR/packaging/configure-keyboard-hotkeys.py" remove || true
+fi
+rm -f /usr/local/bin/predatorsense-keyboard-brightness
 systemctl daemon-reload
 
 printf "${CYAN}[i] Restoring default kernel drivers...${NC}\n"

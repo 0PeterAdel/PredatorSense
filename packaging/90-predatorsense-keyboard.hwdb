@@ -1,0 +1,5 @@
+# Acer Predator Helios Neo 16 PHN16-72: Fn+F11/F12 keyboard illumination.
+# Force release handles firmware that emits repeated make events.
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnPredatorPHN16-72:*
+ KEYBOARD_KEY_f0=!kbdillumdown
+ KEYBOARD_KEY_ef=!kbdillumup

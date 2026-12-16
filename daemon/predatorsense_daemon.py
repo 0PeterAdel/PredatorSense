@@ -208,9 +208,27 @@ class DynamicEffectRunner:
         b = int(ba + (bb - ba) * factor)
         return f"{r:02X}{g:02X}{b:02X}"
 
+    def _sync_wmi_brightness(self):
+        # Firmware hotkeys can change brightness outside the daemon.
+        # HID keyboards may expose unrelated WMI state, so skip them.
+        if self.manager.enek5130_hid_device:
+            return
+        if "four_zone_mode" not in self.manager.available_features:
+            return
+        fields = self.manager.get_four_zone_mode().split(",")
+        if len(fields) != 7:
+            return
+        try:
+            mode, brightness = int(fields[0]), int(fields[2])
+        except ValueError:
+            return
+        if mode == 0 and 0 <= brightness <= 100:
+            self.brightness = brightness
+
     def _run_loop(self):
         step = 0.0
         frame_count = 0
+        frame_written = False
         while not self._stop_event.is_set() and self.running:
             try:
                 speed_factor = 0.04 + (self.speed * 0.04)
@@ -301,7 +319,13 @@ class DynamicEffectRunner:
                     z3 = self._lerp_hex("00F5D4", "7B2CBF", a3)
                     z4 = self._lerp_hex("00F5D4", "7B2CBF", a4)
 
-                self.manager._raw_set_per_zone_mode(z1, z2, z3, z4, self.brightness)
+                # Apply the requested brightness on the first successful
+                # frame, then preserve any external hardware changes.
+                if frame_written:
+                    self._sync_wmi_brightness()
+                frame_written = self.manager._raw_set_per_zone_mode(
+                    z1, z2, z3, z4, self.brightness
+                ) or frame_written
 
                 if self._stop_event.wait(timeout=throttle_ms / 1000.0):
                     break
